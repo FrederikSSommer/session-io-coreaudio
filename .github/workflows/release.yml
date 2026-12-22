@@ -14,29 +14,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build driver + helper
+      - name: Build driver
         run: |
           make test
           make driver
-          make midihelper
 
       - name: Assemble release bundle
         run: |
-          STAGE=rk3-coreaudio-macos
+          STAGE=session-io-coreaudio-macos
           mkdir -p "$STAGE"
-          cp -R build/RigKontrol3.driver "$STAGE/"
-          cp build/rk3midihelper "$STAGE/"
-          cp launchd/com.mihai.rk3.midihelper.plist "$STAGE/"
-          cp tools/rk3-reload-config tools/rk3-calibrate tools/rk3-tune "$STAGE/"
-          mkdir -p "$STAGE/docs"
-          cp docs/midi.conf.example "$STAGE/docs/"
+          cp -R build/SessionIO.driver "$STAGE/"
           cp install.sh uninstall.sh README.md LICENSE "$STAGE/"
-          chmod +x "$STAGE/install.sh" "$STAGE/uninstall.sh" "$STAGE"/rk3-*
+          chmod +x "$STAGE/install.sh" "$STAGE/uninstall.sh"
           # ditto preserves the .driver bundle structure + code signature.
           ditto -c -k --sequesterRsrc --keepParent "$STAGE" "$STAGE.zip"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: rk3-coreaudio-macos.zip
+          files: session-io-coreaudio-macos.zip
           generate_release_notes: true

@@ -1,9 +1,9 @@
 /*
- * handshake.c — Step 2: open the RK3, run GET_DEVICE_INFO, print the
+ * handshake.c — Step 2: open the Session I/O, run GET_DEVICE_INFO, print the
  * device spec (crucially data_alignment), then negotiate AUDIO_PARAMS
  * for 48 kHz / 24-bit and confirm the device acks.
  *
- * Build: make handshake   Run: ./build/handshake  (RK3 plugged in)
+ * Build: make handshake   Run: ./build/handshake  (device plugged in)
  */
 
 #include "../usb_iokit.h"
@@ -17,7 +17,7 @@ int main(void)
 	struct caiaq_device_spec spec;
 	int rc;
 
-	printf("RigKontrol 3 handshake\n");
+	printf("Session I/O handshake\n");
 
 	if (rk3_usb_open(&u) != 0)
 		return 1;
@@ -50,12 +50,13 @@ int main(void)
 	printf("  *** data_alignment    : %u ***  (selects packet codec)\n",
 	       spec.data_alignment);
 
-	/* RK3 = 2 in / 2 out => 1 stereo stream. */
-	int n_audio_in  = spec.num_analog_audio_in / 2;
-	int n_audio_out = spec.num_analog_audio_out / 2;
-	int n_streams = n_audio_in > n_audio_out ? n_audio_in : n_audio_out;
-	if (n_streams < 1)
-		n_streams = 1;
+	if (!caiaq_format_supported(&spec)) {
+		printf("\nFormat NOT supported by this driver (needs data_alignment 2, "
+		       "one stereo stream).\n");
+		rk3_usb_close(&u);
+		return 1;
+	}
+	int n_streams = caiaq_n_streams(&spec);
 
 	int rate = 48000, depth = 24;
 	int bpp = caiaq_compute_bpp(rate, spec.data_alignment, n_streams);

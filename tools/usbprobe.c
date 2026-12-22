@@ -1,8 +1,8 @@
 /*
- * usbprobe.c — RigKontrol 3 USB enumeration probe (macOS / IOKit)
+ * usbprobe.c — Session I/O USB enumeration probe (macOS / IOKit)
  *
- * Step 1 of the rk3-coreaudio plan: locate the RigKontrol 3
- * (VID 0x17cc / PID 0x1940), open it, and dump every interface /
+ * Step 1 of the rk3-coreaudio plan: locate the Session I/O
+ * (VID 0x17cc / PID 0x1915), open it, and dump every interface /
  * alternate setting / endpoint so we can confirm:
  *   - bulk EP 0x01 (command + MIDI),
  *   - isoch EP 0x02 IN  (audio capture),
@@ -30,7 +30,7 @@
 #include <IOKit/usb/IOUSBLib.h>
 
 #define RK3_VID 0x17cc
-#define RK3_PID 0x1940
+#define RK3_PID 0x1915
 
 static const char *xfer_type_str(UInt8 t)
 {
@@ -231,7 +231,7 @@ static void probe_device(io_service_t usbDevice)
 
 int main(void)
 {
-	printf("RigKontrol 3 USB probe — looking for VID 0x%04x PID 0x%04x\n",
+	printf("Session I/O USB probe — looking for VID 0x%04x PID 0x%04x\n",
 	       RK3_VID, RK3_PID);
 
 	CFMutableDictionaryRef matching = IOServiceMatching(kIOUSBDeviceClassName);
@@ -266,7 +266,7 @@ int main(void)
 	IOObjectRelease(iter);
 
 	if (!found) {
-		printf("\nNo RigKontrol 3 found. Plug it in and re-run.\n");
+		printf("\nNo Session I/O found. Plug it in and re-run.\n");
 		printf("(Tip: `system_profiler SPUSBDataType` to list USB devices.)\n");
 		return 2;
 	}

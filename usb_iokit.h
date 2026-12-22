@@ -1,7 +1,8 @@
 /*
- * usb_iokit.h — IOKit/IOUSBLib transport for the RigKontrol 3.
+ * usb_iokit.h — IOKit/IOUSBLib transport for the Session I/O
+ * (ported from the RigKontrol 3 driver, hence the rk3_ names).
  *
- * Opens the device (VID 0x17cc / PID 0x1940), sets configuration 1,
+ * Opens the device (VID 0x17cc / PID 0x1915), sets configuration 1,
  * opens interface #0 at alternate setting 1 (the streaming alt that
  * exposes the isoc endpoints), and resolves the four pipe references:
  *
@@ -27,7 +28,7 @@
 #include <stdint.h>
 
 #define RK3_VID 0x17cc
-#define RK3_PID 0x1940
+#define RK3_PID 0x1915
 
 struct rk3_usb {
 	IOUSBDeviceInterface300    **dev;

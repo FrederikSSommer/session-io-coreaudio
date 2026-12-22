@@ -17,6 +17,7 @@
  *
  * Usage: ./build/enginetest [seconds] [--rate N] [--in-fpx N] [--out-fpx N]
  *            [--n-out N] [--setpoint N] [--floor N] [--buf N] [--thresh X]
+ *            [--amp X]    (impulse level 0..1, default 0.95; 0 = silent output)
  *            [--trip]     (inject a breaker trip at half time; checks recovery)
  */
 
@@ -36,13 +37,12 @@
 
 #define MAX_BUF   1024
 #define IMP_LEN   (g_rate / 1000)   /* 1 ms at any rate */
-#define IMP_AMP   0.95f
 #define MAX_MEAS  256
 
 static struct rk3_engine g_eng;          /* ~1 MB of rings; keep off the stack */
 static volatile sig_atomic_t g_stop;
 static int    g_rate = 48000, g_buf = 64;
-static float  g_thresh = 0.005f;
+static float  g_thresh = 0.005f, g_amp = 0.95f;
 static double g_meas[MAX_MEAS];
 static volatile int g_nmeas;
 static volatile float g_inpeak;
@@ -100,7 +100,7 @@ static void *io_thread(void *arg)
 				next_imp += g_rate;
 			}
 			float v = 0;
-			if (imp_left > 0) { v = IMP_AMP; imp_left--; }
+			if (imp_left > 0) { v = g_amp; imp_left--; }
 			out[i * 2] = out[i * 2 + 1] = v;
 		}
 		rk3_engine_write_output(&g_eng, out, g_buf);
@@ -159,6 +159,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--floor") && more) floorv = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--buf") && more) g_buf = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--thresh") && more) g_thresh = (float)atof(argv[++i]);
+		else if (!strcmp(argv[i], "--amp") && more) g_amp = (float)atof(argv[++i]);
 		else if (!strcmp(argv[i], "--trip")) trip = 1;
 		else seconds = atof(argv[i]);
 	}
@@ -168,7 +169,7 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_sigint);
 
 	if (rk3_engine_open(&g_eng, g_rate) != 0) {
-		fprintf(stderr, "engine open failed — is the RK3 plugged in and the "
+		fprintf(stderr, "engine open failed — is the Session I/O plugged in and the "
 			"driver uninstalled (sudo make uninstall-driver)?\n");
 		return 1;
 	}

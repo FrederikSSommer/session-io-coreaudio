@@ -5,20 +5,20 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleExecutable</key>
-	<string>RigKontrol3</string>
+	<string>SessionIO</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.mihai.rk3.audio</string>
+	<string>local.session-io.audio</string>
 	<key>CFBundleName</key>
-	<string>RigKontrol3</string>
+	<string>SessionIO</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>1</string>
 	<key>CFPlugInFactories</key>
 	<dict>
-		<key>8A0197C9-09B4-4CB9-A7E9-54488A30DE49</key>
+		<key>1FFC23E6-5043-4114-B5EB-0209D4F2984A</key>
 		<string>RK3DeviceFactory</string>
 	</dict>
 	<key>CFPlugInTypes</key>
@@ -26,7 +26,7 @@
 		<!-- kAudioServerPlugInTypeUUID -->
 		<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
 		<array>
-			<string>8A0197C9-09B4-4CB9-A7E9-54488A30DE49</string>
+			<string>1FFC23E6-5043-4114-B5EB-0209D4F2984A</string>
 		</array>
 	</dict>
 </dict>

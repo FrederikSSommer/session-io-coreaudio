@@ -110,6 +110,25 @@ int caiaq_get_device_info(struct rk3_usb *u, struct caiaq_device_spec *spec)
 	return 0;
 }
 
+static int max_int(int a, int b) { return a > b ? a : b; }
+
+int caiaq_n_streams(const struct caiaq_device_spec *spec)
+{
+	int in  = max_int(spec->num_analog_audio_in, spec->num_digital_audio_in);
+	int out = max_int(spec->num_analog_audio_out, spec->num_digital_audio_out);
+
+	return max_int(in / CHANNELS_PER_STREAM, out / CHANNELS_PER_STREAM);
+}
+
+int caiaq_format_supported(const struct caiaq_device_spec *spec)
+{
+	return spec->data_alignment == 2 &&
+	       max_int(spec->num_analog_audio_in, spec->num_digital_audio_in)
+			== CHANNELS_PER_STREAM &&
+	       max_int(spec->num_analog_audio_out, spec->num_digital_audio_out)
+			== CHANNELS_PER_STREAM;
+}
+
 int caiaq_compute_bpp(int rate, int data_alignment, int n_streams)
 {
 	int bytes_per_sample = BYTES_PER_SAMPLE;

@@ -1,5 +1,6 @@
 /*
- * rk3_device.c — RigKontrol 3 AudioServerPlugin (CoreAudio HAL driver).
+ * rk3_device.c — Session I/O AudioServerPlugin (CoreAudio HAL driver).
+ * Adapted from the RigKontrol 3 driver; internal rk3_ names are kept.
  *
  * Publishes one 2-in/2-out 48 kHz Float32 device backed by the IOUSBLib isoc
  * engine (rk3_engine.{h,c}), which owns the USB device directly inside
@@ -11,7 +12,7 @@
  * model). The engine's rings absorb the small device/host drift. Proper device-
  * clock sync + latency tuning is Step 5.
  *
- * Install: /Library/Audio/Plug-Ins/HAL/RigKontrol3.driver ; sudo killall coreaudiod.
+ * Install: /Library/Audio/Plug-Ins/HAL/SessionIO.driver ; sudo killall coreaudiod.
  */
 
 #include "../rk3_engine.h"
@@ -30,7 +31,7 @@ static os_log_t dev_log(void)
 {
 	static os_log_t l;
 	static dispatch_once_t once;
-	dispatch_once(&once, ^{ l = os_log_create("com.mihai.rk3", "driver"); });
+	dispatch_once(&once, ^{ l = os_log_create("local.session-io", "driver"); });
 	return l;
 }
 #define DLOG(fmt, ...) os_log(dev_log(), "[rk3drv] " fmt, ##__VA_ARGS__)
@@ -46,8 +47,8 @@ enum {
 	kObjID_Mute_Output   = 6,   /* master output mute control (software) */
 };
 
-#define kDevice_UID          "RigKontrol3:17cc:1940"
-#define kDevice_ModelUID     "RigKontrol3:Model"
+#define kDevice_UID          "SessionIO:17cc:1915"
+#define kDevice_ModelUID     "SessionIO:Model"
 #define kDefaultSampleRate   48000.0
 /*
  * Sample rates published to CoreAudio. The caiaq protocol also supports 88200, but
@@ -240,7 +241,7 @@ static int engine_open_locked(void)
 	if (rk3_engine_open(&gEngine, (int)gSampleRate) != 0)
 		return 0;
 	gEngineOpen = 1;
-	DLOG("engine open: USB claimed (MIDI relay live; audio idle)");
+	DLOG("engine open: USB claimed (audio idle)");
 	return 1;
 }
 
@@ -326,7 +327,7 @@ static OSStatus Drv_Initialize(AudioServerPlugInDriverRef inDriver,
 		if (pthread_create(&gSupervisor, NULL, engine_supervisor, NULL) == 0)
 			gSupervisorUp = 1;
 		else
-			DLOG("Initialize: supervisor thread create failed (MIDI needs audio)");
+			DLOG("Initialize: supervisor thread create failed (device opens at StartIO)");
 	}
 	pthread_mutex_unlock(&gStateMutex);
 	return 0;
@@ -626,7 +627,7 @@ static OSStatus Drv_GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID 
 		return 0;
 	case kAudioObjectPropertyManufacturer:
 		SET_CFSTRING(out, outSize,
-			CFSTR("Native Instruments (mihai userspace port)"));
+			CFSTR("Native Instruments (unofficial driver)"));
 		return 0;
 
 	/* ---- plugin ---- */
@@ -663,7 +664,7 @@ static OSStatus Drv_GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID 
 
 	/* ---- device ---- */
 	case kAudioObjectPropertyName:
-		SET_CFSTRING(out, outSize, CFSTR("RigKontrol 3"));
+		SET_CFSTRING(out, outSize, CFSTR("Session I/O"));
 		return 0;
 	case kAudioDevicePropertyDeviceUID:
 		SET_CFSTRING(out, outSize, CFSTR(kDevice_UID));
@@ -937,7 +938,7 @@ static OSStatus Drv_StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32
 	if (gIOCount > 0 && --gIOCount == 0) {
 		/* Stop only the audio chains; the engine keeps USB + the MIDI relay up. */
 		rk3_engine_audio_stop(&gEngine);
-		DLOG("StopIO: audio stopped (engine + MIDI stay up)");
+		DLOG("StopIO: audio stopped (engine keeps USB)");
 	}
 	pthread_mutex_unlock(&gStateMutex);
 	return 0;

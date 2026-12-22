@@ -21,7 +21,7 @@ static os_log_t eng_log(void)
 {
 	static os_log_t l;
 	static dispatch_once_t once;
-	dispatch_once(&once, ^{ l = os_log_create("com.mihai.rk3", "engine"); });
+	dispatch_once(&once, ^{ l = os_log_create("local.session-io", "engine"); });
 	return l;
 }
 #define ELOG(fmt, ...) os_log(eng_log(), "[rk3] " fmt, ##__VA_ARGS__)
@@ -66,6 +66,15 @@ static void pat_synth(struct rk3_engine *e, int *lens)
 		} else {
 			lens[f] = 0;
 		}
+	}
+}
+
+/* Queue RK3_PAT_RESERVE microframes of cadence. Call with the queue empty. */
+static void pat_prefill(struct rk3_engine *e)
+{
+	for (int k = 0; k < RK3_PAT_RESERVE / e->in_fpx; k++) {
+		pat_synth(e, e->pat[e->pat_head % RK3_PAT_RING]);
+		e->pat_head++;
 	}
 }
 
@@ -570,6 +579,7 @@ static int prime_chains(struct rk3_engine *e)
 	}
 #endif
 
+	pat_prefill(e);
 	e->in_next = e->out_next = bus_frame(e) + 10;
 
 	for (int i = 0; i < RK3_N_XFERS; i++) {
@@ -1216,7 +1226,8 @@ static void *engine_thread(void *arg)
 
 	/* LED / 7-segment control listener. Passive (acts only on inbound datagrams),
 	 * no callback-rate risk, so it runs unconditionally. */
-	led_listen_start(e);
+	if (RK3_ENABLE_CONTROLS)
+		led_listen_start(e);
 
 	atomic_store_explicit(&e->running, 1, memory_order_release);
 	e->start_rc = 0;
@@ -1224,10 +1235,11 @@ static void *engine_thread(void *arg)
 
 	/* Always-on MIDI: arm the foot-controls relay the moment USB is claimed, so
 	 * the RK3 is a system MIDI device whether or not audio is streaming. */
-	midi_relay_start(e);
+	if (RK3_ENABLE_CONTROLS)
+		midi_relay_start(e);
 
-	ELOG("engine USB up (rate=%d bpp=%d) — MIDI relay armed (always-on); audio idle",
-	     e->rate, e->bpp);
+	ELOG("engine USB up (rate=%d bpp=%d, controls %s); audio idle",
+	     e->rate, e->bpp, RK3_ENABLE_CONTROLS ? "on" : "off");
 	CFRunLoopRun();   /* until rk3_engine_close() calls CFRunLoopStop */
 
 	/* teardown on the engine thread (audio already stopped by close) */
@@ -1272,6 +1284,7 @@ static bool engine_sync(struct rk3_engine *e, int max_ms, void (^work)(void))
  * telemetry) for a fresh audio_start. Does NOT touch USB / thread / MIDI. */
 static void reset_audio_state(struct rk3_engine *e)
 {
+	e->cap_drop = 0;
 	e->pat_head = e->pat_tail = e->out_acc = 0;
 	e->pat_stage_off = e->in_fpx;             /* force a pop on first OUT fill */
 	e->in_errs = e->out_errs = e->out_drops = 0;
@@ -1525,8 +1538,16 @@ int rk3_engine_open(struct rk3_engine *e, int rate)
 		rk3_usb_close(&e->usb);
 		return -1;
 	}
-	int n_streams = spec.num_analog_audio_in / 2;
-	if (n_streams < 1) n_streams = 1;
+	if (!caiaq_format_supported(&spec)) {
+		ELOG("open: unsupported format (data_alignment=%u, analog %u in/%u out, "
+		     "digital %u in/%u out) — refusing the device",
+		     spec.data_alignment,
+		     spec.num_analog_audio_in, spec.num_analog_audio_out,
+		     spec.num_digital_audio_in, spec.num_digital_audio_out);
+		rk3_usb_close(&e->usb);
+		return -1;
+	}
+	int n_streams = caiaq_n_streams(&spec);
 	e->data_alignment = spec.data_alignment;
 	e->n_streams = n_streams;
 	e->bpp = caiaq_compute_bpp(rate, spec.data_alignment, n_streams);
@@ -1784,16 +1805,15 @@ void rk3_engine_read_input(struct rk3_engine *e, float *dst, int nframes)
 		} else {
 			if (e->cap_meas_min != ~0u &&
 			    e->cap_meas_min > (unsigned)cap_floor) {
-				unsigned drop = (e->cap_meas_min - cap_floor)
-						* RK3_BYTES_PER_FRAME;
-				r = (r + drop) % RK3_RING_BYTES;   /* trough -> floor */
+				e->cap_drop = (int)e->cap_meas_min - cap_floor;  /* trough -> floor */
 			}
 			atomic_store_explicit(&e->cap_primed, 1, memory_order_relaxed);
 			e->cap_drains++;
 			e->cap_meas_min = ~0u;
 			e->cap_measure_left = e->cap_redrain_init;
 		}
-	} else if (atomic_load_explicit(&e->cap_primed, memory_order_relaxed)) {
+	} else if (e->cap_drop == 0 &&
+		   atomic_load_explicit(&e->cap_primed, memory_order_relaxed)) {
 		/* Periodic re-drain (see RK3_CAP_REDRAIN_FRAMES): keep the capture
 		 * trough on the floor as the OUT servo hands fill over to this ring. */
 		unsigned hf = cap_margin(w, r, nframes);
@@ -1802,9 +1822,7 @@ void rk3_engine_read_input(struct rk3_engine *e, float *dst, int nframes)
 		if (e->cap_measure_left <= 0) {
 			if (e->cap_meas_min != ~0u && e->cap_meas_min >
 			    (unsigned)(cap_floor + e->cap_redrain_hyst)) {
-				unsigned drop = (e->cap_meas_min - cap_floor)
-						* RK3_BYTES_PER_FRAME;
-				r = (r + drop) % RK3_RING_BYTES;
+				e->cap_drop = (int)e->cap_meas_min - cap_floor;
 				e->cap_drains++;
 			}
 			e->cap_meas_min = ~0u;
@@ -1837,6 +1855,35 @@ void rk3_engine_read_input(struct rk3_engine *e, float *dst, int nframes)
 	}
 	int got = (avail < (unsigned)need) ? (int)avail : need;
 	got -= got % RK3_BYTES_PER_FRAME;
+
+	/* Shed excess fill: squeeze nframes + extra ring frames into nframes. The
+	 * next read starts exactly one step after this one's last sample. */
+	int extra = 0;
+	if (e->cap_drop > 0) {
+		extra = nframes / RK3_CAP_SHED_DIV > 0 ? nframes / RK3_CAP_SHED_DIV : 1;
+		if (extra > e->cap_drop) extra = e->cap_drop;
+		if (avail < (unsigned)(need + extra * RK3_BYTES_PER_FRAME))
+			extra = 0;
+	}
+	if (extra > 0) {
+		const double step = (double)(nframes + extra) / nframes;
+		for (int k = 0; k < nframes; k++) {
+			double pos = k * step;
+			int f = (int)pos;               /* f + 1 < nframes + extra */
+			float t = (float)(pos - f);
+			unsigned p0 = (r + (unsigned)f * RK3_BYTES_PER_FRAME) % RK3_RING_BYTES;
+			unsigned p1 = (p0 + RK3_BYTES_PER_FRAME) % RK3_RING_BYTES;
+			for (int c = 0; c < 2; c++) {   /* channels swapped, as below */
+				float a = s24be_to_f32(&e->cap_buf[p0 + 3 * c]);
+				float b = s24be_to_f32(&e->cap_buf[p1 + 3 * c]);
+				dst[k * 2 + 1 - c] = a + (b - a) * t;
+			}
+		}
+		e->cap_drop -= extra;
+		atomic_store_explicit(&e->cap_r, (r + (unsigned)(nframes + extra) *
+				RK3_BYTES_PER_FRAME) % RK3_RING_BYTES, memory_order_release);
+		return;
+	}
 
 	int i = 0;
 	for (; i < got / RK3_BYTES_PER_FRAME; i++) {

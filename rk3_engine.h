@@ -33,8 +33,16 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/*
+ * RigKontrol 3 controls: MIDI relay (EP1 AUTO_MSG), LED listener and boot
+ * animation (EP1 WRITE_IO). Off: those payloads are laid out for the RK3's
+ * pedals and display, and the Linux driver sends neither to the Session I/O.
+ * Off also means no "TUNE" datagrams (they arrive on the LED socket).
+ */
+#define RK3_ENABLE_CONTROLS 0
+
 /* Transport constants (identical to stream.c). */
-#define RK3_N_XFERS         8     /* in-flight capture transfers */
+#define RK3_N_XFERS         16    /* in-flight capture transfers (16 ms; adds no latency) */
 /*
  * In-flight playback transfers. The OUT pipeline latency = N_OUT_XFERS *
  * (FRAMES_PER_XFER/8) ms (each finished buffer is rescheduled N_OUT_XFERS*stride
@@ -147,7 +155,10 @@ _Static_assert(RK3_OUT_FRAMES_PER_XFER <= RK3_FRAMES_PER_XFER,
  */
 #define RK3_DEFAULT_IN_FPX   8
 #define RK3_DEFAULT_OUT_FPX  8
-#define RK3_DEFAULT_N_OUT    3
+/* Upstream ships 3 (2 ms of lead). On the Session I/O that lead was missed about
+ * once a minute: the USB thread is now and then serviced 1-11 ms late. 5 gives
+ * 4 ms, for 2 ms more latency; the adaptive depth below covers longer stalls. */
+#define RK3_DEFAULT_N_OUT    5
 
 /*
  * Completion-rate circuit breaker. The isoc chains self-resubmit from their own
@@ -160,7 +171,7 @@ _Static_assert(RK3_OUT_FRAMES_PER_XFER <= RK3_FRAMES_PER_XFER,
  * (audio_running=0, fault=1) and the watchdog timer re-primes the chains after a
  * pause, at most RK3_BRK_MAX_RESTARTS times per audio_start. A legitimate burst
  * after a run-loop stall is bounded by the in-flight depth (RK3_N_XFERS + n_out
- * <= 16 completions), well under the window. A submit that still fails after its
+ * <= 24 completions), well under the window. A submit that still fails after its
  * retries (a chain member would silently die) trips it too.
  */
 #define RK3_BRK_WINDOW        64
@@ -203,6 +214,14 @@ _Static_assert(RK3_OUT_FRAMES_PER_XFER <= RK3_FRAMES_PER_XFER,
 #define RK3_ADAPT_HOLD_S       15
 #define RK3_ADAPT_SHRINK_S     180
 #define RK3_PAT_RING        256
+/*
+ * Cadence blocks (in microframes) queued before the first IN completes. OUT
+ * packets copy the sizes of IN packets; with nothing in reserve, an IN completion
+ * serviced after its OUT neighbour made the engine invent a packet pattern, which
+ * clicked even when no submit was late. Only sizes wait here, not audio, so the
+ * reserve adds no latency. Keep it >= the longest stall seen (11 ms).
+ */
+#define RK3_PAT_RESERVE     128
 
 /*
  * Low-latency isoch transport (NI's macOS driver uses this; see HANDOFF_LATENCY).
@@ -371,7 +390,9 @@ typedef IOUSBIsocFrame           rk3_isoc_frame_t;
  * buffer size and every read underran (and, with the periodic re-drain, spliced
  * once a second). 56 keeps that same margin at any buffer size.
  */
-#define RK3_CAP_FILL_FLOOR    56
+/* 56 -> 120 for the Session I/O: 2.5 ms, the late servicing described at
+ * RK3_DEFAULT_N_OUT reaches the capture ring too. */
+#define RK3_CAP_FILL_FLOOR    120
 #define RK3_CAP_SETTLE_FRAMES  (2 * 48000)         /* ~2 s before the FIRST drain. Was 5 s (the IN
                                                     * transient is still building at 2 s) when that
                                                     * drain was the only one; the periodic re-drain
@@ -392,6 +413,15 @@ typedef IOUSBIsocFrame           rk3_isoc_frame_t;
 #define RK3_CAP_REDRAIN_FRAMES (3 * 48000)          /* 3 s trough window */
 #define RK3_CAP_REDRAIN_HYST   48                   /* 1 ms: don't chase noise (1 s / 0.5 ms
                                                     * spliced 41 times in 9 min under a DAW) */
+
+/*
+ * How the excess is shed. Skipping it in one go is a phase jump in the input:
+ * measured on the Session I/O as a click at every drain, 7 in 10 minutes. So
+ * each read instead consumes nframes/RK3_CAP_SHED_DIV extra frames (at least 1)
+ * and interpolates them into its nframes, i.e. plays the input < 1% fast (at 128+
+ * frame buffers) until the excess is gone. No samples are skipped.
+ */
+#define RK3_CAP_SHED_DIV       128
 
 /* The constants above are all expressed at the 48 kHz reference rate. They are
  * fixed amounts of time / producer-consumer bite, so they scale linearly with the
@@ -506,6 +536,7 @@ struct rk3_engine {
 	atomic_int  cap_primed;    /* 0 until the one-time startup capture drain runs */
 	int         cap_settle_left;  /* frames left to wait post-pb_started before measuring */
 	int         cap_measure_left; /* frames left in the trough-measurement window */
+	int         cap_drop;         /* excess frames still to shed (see RK3_CAP_SHED_DIV) */
 	unsigned    cap_meas_min;     /* windowed-min cap_fill during measurement (frames) */
 
 	/* windowed-min ring fills (frames), reset each telemetry tick — the true

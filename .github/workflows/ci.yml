@@ -18,11 +18,8 @@ jobs:
       - name: Build audio driver
         run: make driver
 
-      - name: Build MIDI helper
-        run: make midihelper
-
       - name: Build diagnostic tools
         run: make all enginetest enginetest-ll iotest
 
       - name: Verify driver bundle signature
-        run: codesign -vv build/RigKontrol3.driver
+        run: codesign -vv build/SessionIO.driver

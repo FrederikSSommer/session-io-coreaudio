@@ -139,7 +139,7 @@ int rk3_usb_open(struct rk3_usb *u)
 	io_service_t svc = find_device();
 	if (!svc) {
 		fprintf(stderr, "rk3_usb_open: device not found "
-			"(VID 0x%04x PID 0x%04x) — plug in the RK3\n",
+			"(VID 0x%04x PID 0x%04x) — plug in the Session I/O\n",
 			RK3_VID, RK3_PID);
 		return -1;
 	}

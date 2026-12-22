@@ -1,4 +1,4 @@
-# rk3-coreaudio — RigKontrol 3 audio driver for macOS (userspace)
+# Session I/O audio driver for macOS (userspace), from rk3-coreaudio
 #
 # Targets:
 #   make usbprobe   build the step-1 USB enumeration probe (tools/usbprobe.c)
@@ -18,15 +18,14 @@ STREAM_SRC := usb_iokit.c caiaq_protocol.c codec_mode2.c
 HAL_DIR := /Library/Audio/Plug-Ins/HAL
 PROBE_BUNDLE := $(BUILD)/RK3SandboxProbe.driver
 MIDI_PROBE_BUNDLE := $(BUILD)/RK3MidiProbe.driver
-DRIVER_BUNDLE := $(BUILD)/RigKontrol3.driver
+DRIVER_BUNDLE := $(BUILD)/SessionIO.driver
 ENGINE_SRC := usb_iokit.c caiaq_protocol.c codec_mode2.c rk3_engine.c
 
 .PHONY: all usbprobe handshake codectest stream epdump test clean \
         sandboxprobe install-probe uninstall-probe probe-log \
         midiprobe install-midi-probe uninstall-midi-probe midi-probe-log \
-        driver install-driver reload-driver uninstall-driver driver-log rk3midi rk3led \
-        rk3monitor install uninstall enginetest enginetest-ll \
-        midihelper install-midihelper uninstall-midihelper midihelper-log
+        driver install-driver reload-driver uninstall-driver driver-log install uninstall \
+        enginetest enginetest-ll iotest
 
 all: usbprobe handshake codectest stream epdump
 
@@ -38,11 +37,14 @@ epdump: $(BUILD)/epdump
 
 $(BUILD)/stream: tools/stream.c $(STREAM_SRC) usb_iokit.h caiaq_protocol.h codec_mode2.h | $(BUILD)
 	$(CC) $(CFLAGS) tools/stream.c $(STREAM_SRC) $(FRAMEWORKS) -o $@
-	@echo "Built $@ — run ./build/stream <seconds> [--play] with the RK3 plugged in."
+	@echo "Built $@ — run ./build/stream <seconds> [--play] with the device plugged in."
 
 # Unit tests — no hardware required.
-test: $(BUILD)/codectest $(BUILD)/miditest $(BUILD)/synctest
+test: $(BUILD)/codectest $(BUILD)/formattest $(BUILD)/draintest $(BUILD)/cadencetest $(BUILD)/miditest $(BUILD)/synctest
 	./$(BUILD)/codectest
+	./$(BUILD)/formattest
+	./$(BUILD)/draintest
+	./$(BUILD)/cadencetest
 	./$(BUILD)/miditest
 	./$(BUILD)/synctest
 
@@ -54,94 +56,33 @@ $(BUILD)/miditest: tools/miditest.c rk3_midi.c rk3_midi.h caiaq_protocol.h | $(B
 $(BUILD)/codectest: tools/codectest.c codec_mode2.c codec_mode2.h | $(BUILD)
 	$(CC) $(CFLAGS) tools/codectest.c codec_mode2.c -o $@
 
+# Real engine + protocol code against a fake USB layer (usb_iokit.c left out).
+$(BUILD)/formattest: tools/formattest.c rk3_engine.c caiaq_protocol.c codec_mode2.c \
+		rk3_engine.h usb_iokit.h caiaq_protocol.h codec_mode2.h runloop_sync.h | $(BUILD)
+	$(CC) $(CFLAGS) tools/formattest.c rk3_engine.c caiaq_protocol.c codec_mode2.c \
+		$(FRAMEWORKS) -o $@
+
+# Capture-ring draining, on the real engine with no device opened.
+$(BUILD)/draintest: tools/draintest.c $(ENGINE_SRC) rk3_engine.h usb_iokit.h \
+		caiaq_protocol.h codec_mode2.h runloop_sync.h | $(BUILD)
+	$(CC) $(CFLAGS) tools/draintest.c $(ENGINE_SRC) $(FRAMEWORKS) -o $@
+
+# Playback packet cadence; includes rk3_engine.c to reach its static functions.
+$(BUILD)/cadencetest: tools/cadencetest.c $(ENGINE_SRC) rk3_engine.h usb_iokit.h \
+		caiaq_protocol.h codec_mode2.h runloop_sync.h | $(BUILD)
+	$(CC) $(CFLAGS) tools/cadencetest.c $(STREAM_SRC) $(FRAMEWORKS) -o $@
+
 $(BUILD)/usbprobe: tools/usbprobe.c | $(BUILD)
 	$(CC) $(CFLAGS) $< $(FRAMEWORKS) -o $@
-	@echo "Built $@ — run it with the RigKontrol 3 plugged in."
+	@echo "Built $@ — run it with the Session I/O plugged in."
 
 $(BUILD)/handshake: tools/handshake.c $(PROTO_SRC) usb_iokit.h caiaq_protocol.h | $(BUILD)
 	$(CC) $(CFLAGS) tools/handshake.c $(PROTO_SRC) $(FRAMEWORKS) -o $@
-	@echo "Built $@ — run it with the RigKontrol 3 plugged in."
+	@echo "Built $@ — run it with the Session I/O plugged in."
 
-# Hardware direct-monitoring (EP1 0x0e) sweep tool — discovers the mode byte.
-# Cannot run while the audio driver is streaming (shared USB interface).
-rk3monitor: $(BUILD)/rk3monitor
-$(BUILD)/rk3monitor: tools/rk3monitor.c $(PROTO_SRC) usb_iokit.h caiaq_protocol.h | $(BUILD)
-	$(CC) $(CFLAGS) tools/rk3monitor.c $(PROTO_SRC) $(FRAMEWORKS) -o $@
-	@echo "Built $@ — run ./build/rk3monitor with the RK3 plugged in (audio idle)."
-
-# Standalone "RK3 controls -> MIDI" bridge (CoreMIDI virtual source).
-# Cannot run while the audio driver is streaming (shared USB interface).
-rk3midi: $(BUILD)/rk3midi
-$(BUILD)/rk3midi: tools/rk3midi.c $(PROTO_SRC) rk3_midi.c \
-		usb_iokit.h caiaq_protocol.h rk3_midi.h | $(BUILD)
-	$(CC) $(CFLAGS) tools/rk3midi.c $(PROTO_SRC) rk3_midi.c \
-		$(FRAMEWORKS) -framework CoreMIDI -o $@
-	@echo "Built $@ — run ./build/rk3midi with the RK3 plugged in (audio idle)."
-
-# Standalone RK3 LED / 7-segment display driver (sends EP1_CMD_WRITE_IO).
-# Hardware-validation tool for the reverse-engineered control_state bit map.
-# Cannot run while the audio driver is streaming (shared USB interface).
-rk3led: $(BUILD)/rk3led
-$(BUILD)/rk3led: tools/rk3led.c $(PROTO_SRC) \
-		usb_iokit.h caiaq_protocol.h rk3_midi.h | $(BUILD)
-	$(CC) $(CFLAGS) tools/rk3led.c $(PROTO_SRC) $(FRAMEWORKS) -o $@
-	@echo "Built $@ — run ./build/rk3led --walk with the RK3 plugged in (audio idle)."
-
-# User-space MIDI helper: owns the "RigKontrol 3" CoreMIDI source and turns the
-# foot-control reports the audio engine relays over loopback UDP into MIDI. Runs
-# alongside the audio driver (touches no USB). No proto/USB sources needed —
-# rk3_midi.c uses caiaq_protocol.h only for the EP1_CMD_* constants (macros).
-#   make midihelper            build ./build/rk3midihelper (run manually to test)
-#   make install-midihelper    install to /usr/local/bin + load LaunchAgent
-#   make uninstall-midihelper  unload LaunchAgent + remove
-#   make midihelper-log        tail the helper's log
-HELPER_PLIST := launchd/com.mihai.rk3.midihelper.plist
-HELPER_AGENT := $(HOME)/Library/LaunchAgents/com.mihai.rk3.midihelper.plist
-
-midihelper: $(BUILD)/rk3midihelper
-$(BUILD)/rk3midihelper: tools/rk3midihelper.c rk3_midi.c \
-		rk3_midi.h caiaq_protocol.h | $(BUILD)
-	$(CC) $(CFLAGS) tools/rk3midihelper.c rk3_midi.c \
-		$(FRAMEWORKS) -framework CoreMIDI -o $@
-	@echo "Built $@ — run ./build/rk3midihelper while the RK3 audio driver streams."
-
-# A LaunchAgent must be (un)loaded in the invoking user's GUI domain, NOT the
-# root/system domain. If this target is run under sudo, launchctl run as root
-# would target the wrong domain ("Load failed: 5") — so resolve the real user's
-# uid via $SUDO_UID (set under sudo) and fall back to id -u, and use the modern
-# bootstrap/bootout which take an explicit gui/<uid> domain. The plist is also
-# chowned back to that user so a sudo run doesn't leave it root-owned.
-install-midihelper: $(BUILD)/rk3midihelper
-	sudo cp $(BUILD)/rk3midihelper /usr/local/bin/rk3midihelper
-	sudo cp tools/rk3-reload-config tools/rk3-calibrate tools/rk3-tune /usr/local/bin/
-	sudo chmod +x /usr/local/bin/rk3-reload-config /usr/local/bin/rk3-calibrate \
-		/usr/local/bin/rk3-tune
-	mkdir -p $(HOME)/Library/LaunchAgents
-	cp $(HELPER_PLIST) $(HELPER_AGENT)
-	@uid=$${SUDO_UID:-$$(id -u)}; gid=$${SUDO_GID:-$$(id -g)}; \
-	chown $$uid:$$gid $(HELPER_AGENT); \
-	launchctl bootout gui/$$uid $(HELPER_AGENT) 2>/dev/null || true; \
-	launchctl bootstrap gui/$$uid $(HELPER_AGENT) && \
-	  echo "Loaded LaunchAgent in gui/$$uid. 'RigKontrol 3' MIDI source should now be present." || \
-	  echo "launchctl bootstrap failed; run WITHOUT sudo: make install-midihelper"
-
-uninstall-midihelper:
-	@uid=$${SUDO_UID:-$$(id -u)}; \
-	launchctl bootout gui/$$uid $(HELPER_AGENT) 2>/dev/null || true
-	rm -f $(HELPER_AGENT)
-	sudo rm -f /usr/local/bin/rk3midihelper
-	sudo rm -f /usr/local/bin/rk3-reload-config /usr/local/bin/rk3-calibrate \
-		/usr/local/bin/rk3-tune
-	@echo "Uninstalled MIDI helper."
-
-midihelper-log:
-	@tail -n 50 /tmp/rk3midihelper.log 2>/dev/null || echo "(no log yet)"
-
-# Watch the "RigKontrol 3" MIDI source and summarise a pedal's CC stream
-# (message rate, distinct values, 7-bit vs 14-bit). ./build/midimon [secs] [cc]
-midimon: $(BUILD)/midimon
-$(BUILD)/midimon: tools/midimon.c | $(BUILD)
-	$(CC) $(CFLAGS) tools/midimon.c $(FRAMEWORKS) -framework CoreMIDI -o $@
+# The RK3 control tools (rk3led, rk3midi, rk3monitor) and the MIDI helper have no
+# targets here: they would send RigKontrol 3 pedal/display commands, or commands
+# never tried on this hardware, to the Session I/O.
 
 # Config-descriptor / isoc endpoint sync-type dump (no audio).
 $(BUILD)/epdump: tools/epdump.c usb_iokit.c usb_iokit.h | $(BUILD)
@@ -162,7 +103,7 @@ $(BUILD)/enginetest-ll: tools/enginetest.c $(ENGINE_SRC) rk3_engine.h usb_iokit.
 	$(CC) $(CFLAGS) -DRK3_TEST_HOOKS -DRK3_USE_LOWLAT=1 tools/enginetest.c \
 		$(ENGINE_SRC) $(FRAMEWORKS) -o $@
 
-# Exercises the installed RigKontrol3.driver (AUHAL bound to our device by UID).
+# Exercises the installed SessionIO.driver (AUHAL bound to our device by UID).
 iotest: $(BUILD)/iotest
 $(BUILD)/iotest: tools/iotest.c | $(BUILD)
 	$(CC) $(CFLAGS) tools/iotest.c -framework CoreFoundation \
@@ -234,7 +175,7 @@ uninstall-midi-probe:
 midi-probe-log:
 	log show --last 3m --predicate 'subsystem == "com.mihai.rk3.midiprobe"' --info --debug
 
-# ---- Step 4: the real RigKontrol 3 AudioServerPlugin device ----
+# ---- Step 4: the real Session I/O AudioServerPlugin device ----
 #   make install-driver   build + copy to /Library/Audio/Plug-Ins/HAL + restart coreaudiod
 #   make driver-log       print the driver's os_log output
 #   make uninstall-driver remove it + restart coreaudiod
@@ -247,18 +188,18 @@ $(DRIVER_BUNDLE): plugin/rk3_device.c plugin/rk3_device.plist $(ENGINE_SRC) \
 	cp plugin/rk3_device.plist $(DRIVER_BUNDLE)/Contents/Info.plist
 	$(CC) $(CFLAGS) -bundle plugin/rk3_device.c $(ENGINE_SRC) \
 		-framework CoreFoundation -framework CoreAudio -framework IOKit \
-		-o $(DRIVER_BUNDLE)/Contents/MacOS/RigKontrol3
+		-o $(DRIVER_BUNDLE)/Contents/MacOS/SessionIO
 	codesign --force --sign - $(DRIVER_BUNDLE) 2>/dev/null || true
 	@echo "Built $(DRIVER_BUNDLE)"
 
 install-driver: $(DRIVER_BUNDLE)
-	sudo rm -rf $(HAL_DIR)/RigKontrol3.driver
+	sudo rm -rf $(HAL_DIR)/SessionIO.driver
 	sudo cp -R $(DRIVER_BUNDLE) $(HAL_DIR)/
 	# Re-sign in place so the seal matches the exact installed bytes; without a
 	# clean rm + this, a copy-over-existing leaves stale pages and the sandboxed
 	# Core-Audio-Driver-Service helper is SIGKILLed at dlopen (Code Signature
 	# Invalid / Invalid Page) even though `codesign -vv` reports "valid on disk".
-	sudo codesign --force --sign - $(HAL_DIR)/RigKontrol3.driver
+	sudo codesign --force --sign - $(HAL_DIR)/SessionIO.driver
 	@echo "Installed to $(HAL_DIR). Restarting coreaudiod..."
 	sudo killall coreaudiod || true
 	@echo "Wait ~3s, then check Audio MIDI Setup / 'make driver-log'."
@@ -270,30 +211,24 @@ install-driver: $(DRIVER_BUNDLE)
 # machine re-enumerates). If the device does not come back within ~10 s, fall
 # back to `sudo killall coreaudiod`.
 reload-driver: $(DRIVER_BUNDLE)
-	sudo rm -rf $(HAL_DIR)/RigKontrol3.driver
+	sudo rm -rf $(HAL_DIR)/SessionIO.driver
 	sudo cp -R $(DRIVER_BUNDLE) $(HAL_DIR)/
-	sudo codesign --force --sign - $(HAL_DIR)/RigKontrol3.driver
+	sudo codesign --force --sign - $(HAL_DIR)/SessionIO.driver
 	# SIGKILL: the driver host ignores a plain SIGTERM (it kept running the old
 	# code after the bundle was replaced underneath it).
-	sudo pkill -9 -f 'Core Audio Driver \(RigKontrol3' || true
+	sudo pkill -9 -f 'Core Audio Driver \(SessionIO' || true
 	@echo "Driver process restarted; coreaudiod left running."
 
 uninstall-driver:
-	sudo rm -rf $(HAL_DIR)/RigKontrol3.driver
+	sudo rm -rf $(HAL_DIR)/SessionIO.driver
 	sudo killall coreaudiod || true
 	@echo "Uninstalled."
 
-# Convenience: build + install BOTH components (audio driver + MIDI helper).
-# Helper first, so the coreaudiod restart in install-driver happens last. Works
-# with or without a sudo prefix (both sub-targets resolve the user domain).
-install: install-midihelper install-driver
-	@echo "Driver + MIDI helper installed."
-
-uninstall: uninstall-midihelper uninstall-driver
-	@echo "Driver + MIDI helper removed."
+install: install-driver
+uninstall: uninstall-driver
 
 driver-log:
-	log show --last 3m --predicate 'subsystem == "com.mihai.rk3"' --info --debug
+	log show --last 3m --predicate 'subsystem == "local.session-io"' --info --debug
 
 $(BUILD):
 	mkdir -p $(BUILD)

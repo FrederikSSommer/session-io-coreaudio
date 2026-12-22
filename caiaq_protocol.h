@@ -84,6 +84,19 @@ int caiaq_get_device_info(struct rk3_usb *u, struct caiaq_device_spec *spec);
  */
 int caiaq_set_audio_params(struct rk3_usb *u, int rate, int depth, int bpp);
 
+/*
+ * Stereo stream count, as snd_usb_caiaq_audio_init computes it: the larger of
+ * the input and output side, each being max(analog, digital) / 2.
+ */
+int caiaq_n_streams(const struct caiaq_device_spec *spec);
+
+/*
+ * 1 if codec_mode2 and the published 2-in/2-out device can carry this format:
+ * data_alignment 2 with exactly one stereo stream each way. Anything else would
+ * be decoded as noise, so the engine must refuse it.
+ */
+int caiaq_format_supported(const struct caiaq_device_spec *spec);
+
 /* Compute bpp the way the Linux driver does (audio.c:266). */
 int caiaq_compute_bpp(int rate, int data_alignment, int n_streams);
 

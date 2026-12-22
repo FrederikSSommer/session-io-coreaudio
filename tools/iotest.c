@@ -1,5 +1,5 @@
 /*
- * iotest.c — drive the RigKontrol 3 AudioServerPlugin device for end-to-end test.
+ * iotest.c — drive the Session I/O AudioServerPlugin device for end-to-end test.
  *
  * Binds an AUHAL output unit to OUR device (matched by UID), and (optionally) an
  * input AUHAL, to exercise the plugin's StartIO / DoIOOperation path and the USB
@@ -30,7 +30,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#define RK3_UID "RigKontrol3:17cc:1940"
+#define RK3_UID "SessionIO:17cc:1915"
 /* Stream at the device's current nominal rate (read in main) so the AUHAL never
  * resamples; --rate N switches the device first. */
 static double g_rate = 48000.0;
@@ -393,7 +393,7 @@ int main(int argc, char **argv)
 
 	AudioDeviceID dev = find_device();
 	if (dev == kAudioObjectUnknown) {
-		fprintf(stderr, "RigKontrol 3 device not found (driver installed?)\n");
+		fprintf(stderr, "Session I/O device not found (driver installed?)\n");
 		return 1;
 	}
 
@@ -414,17 +414,17 @@ int main(int argc, char **argv)
 
 	if (do_latency) {
 		if (seconds < 3.0) seconds = 6.0;  /* need a few impulses */
-		printf("RigKontrol 3 = AudioDeviceID %u\n", dev);
+		printf("Session I/O = AudioDeviceID %u\n", dev);
 		return run_latency(dev, seconds);
 	}
 
 	if (do_input) {
-		printf("RigKontrol 3 = AudioDeviceID %u; capturing for %.1fs\n",
+		printf("Session I/O = AudioDeviceID %u; capturing for %.1fs\n",
 		       dev, seconds);
 		return run_input(dev, seconds);
 	}
 
-	printf("RigKontrol 3 = AudioDeviceID %u; playing 440 Hz for %.1fs\n",
+	printf("Session I/O = AudioDeviceID %u; playing 440 Hz for %.1fs\n",
 	       dev, seconds);
 
 	AudioComponentDescription desc = {
