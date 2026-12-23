@@ -20,6 +20,7 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <os/log.h>
 #include <math.h>
 #include <string.h>
@@ -194,6 +195,38 @@ static pthread_t gSupervisor;
 static int       gSupervisorUp = 0;     /* supervisor thread spawned (under mutex) */
 
 /*
+ * IO gate. The realtime IO thread uses gEngine without gStateMutex, so the engine
+ * may only be closed, zeroed or reopened while no IO callback is inside it. Each
+ * callback brackets its engine use with io_enter/io_exit; the supervisor and
+ * StopIO shut the gate and wait for the callback in progress. While it is shut,
+ * input reads silence and output is dropped, so apps keep running through an
+ * unplug. The IO thread never waits. Sequentially consistent on purpose: "count
+ * myself, then look at the gate" must not reorder against "shut the gate, then
+ * look at the count".
+ */
+static atomic_int gIOGate = 0;          /* 1 = IO callbacks may use gEngine */
+static atomic_int gIOInside = 0;        /* IO callbacks currently using gEngine */
+static atomic_int gServoReset = 0;      /* engine restarted under a live clock */
+
+static int io_enter(void)
+{
+	atomic_fetch_add(&gIOInside, 1);
+	if (atomic_load(&gIOGate))
+		return 1;
+	atomic_fetch_sub(&gIOInside, 1);
+	return 0;
+}
+static void io_exit(void) { atomic_fetch_sub(&gIOInside, 1); }
+
+static void io_gate_open(void) { atomic_store(&gIOGate, 1); }
+static void io_gate_shut(void)
+{
+	atomic_store(&gIOGate, 0);
+	while (atomic_load(&gIOInside) > 0)
+		usleep(100);
+}
+
+/*
  * Zero-timestamp clock + fill servo. The timeline is a line through the anchor
  * point (gAnchorHostTime, gAnchorSampleTime) with slope gTicksPerFrame. The servo
  * adjusts the slope (gServoTrim) to hold the engine's OUT-ring fill at the
@@ -246,30 +279,54 @@ static int engine_open_locked(void)
 }
 
 /*
- * Acquire the RK3 as soon as the plugin loads and keep it: retry while it is
- * absent/claimed, and recycle the engine if it is unplugged (usb_dead) while
- * audio is idle. Removal during active audio is left to coreaudiod's StopIO
- * (recycled on the next tick once gIOCount returns to 0) so we never tear down
- * the engine under a live IO cycle.
+ * One supervisor step; returns how long to wait before the next (microseconds).
+ *
+ * Acquire the device as soon as the plugin loads and keep it: retry while it is
+ * absent/claimed, and recycle the engine when it is unplugged. That includes an
+ * unplug during playback: CoreAudio does not call StopIO by itself then, so
+ * waiting for it left the audio dead until the app let go of the device. The IO
+ * gate keeps the IO thread out of the engine while it is replaced, and the
+ * device clock keeps running, so apps only hear a gap.
  */
+#define kPollIdleUS     (2 * 1000 * 1000)
+#define kPollPlayingUS  (500 * 1000)
+
+static useconds_t supervisor_step(void)
+{
+	useconds_t wait;
+	pthread_mutex_lock(&gStateMutex);
+	wait = gIOCount > 0 ? kPollPlayingUS : kPollIdleUS;
+	/* usb_dead needs a completion to report NoDevice; the registry check also
+	 * catches an unplug that only ever reported Aborted. */
+	if (gEngineOpen && (rk3_engine_usb_dead(&gEngine) ||
+			    !rk3_engine_present(&gEngine))) {
+		DLOG("supervisor: device gone (%{public}s) — closing engine; reopen on attach",
+		     gIOCount > 0 ? "while playing" : "idle");
+		io_gate_shut();
+		rk3_engine_close(&gEngine);
+		gEngineOpen = 0;
+	} else if (!gEngineOpen && engine_open_locked() && gIOCount > 0) {
+		/* Apps are still playing: bring their audio back. */
+		if (rk3_engine_audio_start(&gEngine) == 0) {
+			atomic_store(&gServoReset, 1);
+			io_gate_open();
+			DLOG("supervisor: device back — audio resumed");
+		} else {
+			DLOG("supervisor: device back but audio_start FAILED; retrying");
+			rk3_engine_close(&gEngine);
+			gEngineOpen = 0;
+			wait = kPollIdleUS;
+		}
+	}
+	pthread_mutex_unlock(&gStateMutex);
+	return wait;
+}
+
 static void *engine_supervisor(void *arg)
 {
 	(void)arg;
-	for (;;) {
-		pthread_mutex_lock(&gStateMutex);
-		if (!gEngineOpen) {
-			engine_open_locked();          /* quietly retry if it fails */
-		} else if (gIOCount == 0 && (rk3_engine_usb_dead(&gEngine) ||
-					     !rk3_engine_present(&gEngine))) {
-			/* usb_dead needs a completion to report NoDevice; the registry
-			 * check also catches an unplug that only ever reported Aborted. */
-			DLOG("supervisor: device gone — closing engine; reopen on attach");
-			rk3_engine_close(&gEngine);
-			gEngineOpen = 0;
-		}
-		pthread_mutex_unlock(&gStateMutex);
-		usleep(2 * 1000 * 1000);               /* 2 s poll */
-	}
+	for (;;)
+		usleep(supervisor_step());
 	return NULL;
 }
 
@@ -921,7 +978,9 @@ static OSStatus Drv_StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt3
 			gServoTrim = 0.0;
 			gFillAvg = -1.0;
 			gNumberTimeStamps = 0;
+			atomic_store(&gServoReset, 0);
 			gIOCount = 1;
+			io_gate_open();
 			DLOG("StartIO: audio running");
 		}
 	} else {
@@ -936,7 +995,9 @@ static OSStatus Drv_StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32
 	(void)d;(void)o;(void)c;
 	pthread_mutex_lock(&gStateMutex);
 	if (gIOCount > 0 && --gIOCount == 0) {
-		/* Stop only the audio chains; the engine keeps USB + the MIDI relay up. */
+		/* Stop only the audio chains; the engine keeps USB + the MIDI relay up.
+		 * (A no-op if the device is unplugged and the engine closed.) */
+		io_gate_shut();
 		rk3_engine_audio_stop(&gEngine);
 		DLOG("StopIO: audio stopped (engine keeps USB)");
 	}
@@ -988,8 +1049,16 @@ static OSStatus Drv_GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID
 		 * produces a touch slower and the device drains the excess; negative
 		 * speeds it up. Click-free: nothing is resampled, the ring just settles.
 		 */
-		int fill;   /* the ring's trough over the last period, not its mean */
-		if (rk3_engine_out_trough(&gEngine, &fill)) {
+		int fill = 0;     /* the ring's trough over the last period, not its mean */
+		int setpoint = 0, have_fill = 0;
+		if (io_enter()) {
+			if (atomic_exchange(&gServoReset, 0))
+				gFillAvg = -1.0;      /* new ring: soft-start again */
+			have_fill = rk3_engine_out_trough(&gEngine, &fill);
+			setpoint = rk3_engine_out_fill_setpoint(&gEngine);
+			io_exit();
+		}
+		if (have_fill) {
 			/*
 			 * EMA-smooth the noisy sawtooth fill before acting on it.
 			 * SOFT-START: seed the EMA to the SETPOINT, not to the first
@@ -1002,7 +1071,6 @@ static OSStatus Drv_GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID
 			 * as the cushion drains gently. Steady state is unaffected (the
 			 * EMA converges to the real fill regardless of its seed).
 			 */
-			int setpoint = rk3_engine_out_fill_setpoint(&gEngine);
 			if (gFillAvg < 0.0) gFillAvg = (Float64)setpoint;
 			else gFillAvg += kFillServoAlpha * ((Float64)fill - gFillAvg);
 
@@ -1050,7 +1118,12 @@ static OSStatus Drv_DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o,
 {
 	(void)d;(void)o;(void)s;(void)c;(void)i;(void)secBuf;
 	if (op == kAudioServerPlugInIOOperationReadInput) {
-		rk3_engine_read_input(&gEngine, (float *)mainBuf, (int)nf);
+		if (io_enter()) {
+			rk3_engine_read_input(&gEngine, (float *)mainBuf, (int)nf);
+			io_exit();
+		} else {
+			memset(mainBuf, 0, nf * 2 * sizeof(Float32));
+		}
 	} else if (op == kAudioServerPlugInIOOperationWriteMix) {
 		/* Apply the master output mute and volume to the mix in place (WriteMix is
 		 * in-place per Drv_WillDoIOOperation) before handing it to the engine. */
@@ -1062,7 +1135,10 @@ static OSStatus Drv_DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o,
 			UInt32 n = nf * 2;            /* stereo interleaved */
 			for (UInt32 k = 0; k < n; k++) m[k] *= gain;
 		}
-		rk3_engine_write_output(&gEngine, (const float *)mainBuf, (int)nf);
+		if (io_enter()) {
+			rk3_engine_write_output(&gEngine, (const float *)mainBuf, (int)nf);
+			io_exit();
+		}
 	}
 	return 0;
 }

@@ -21,10 +21,10 @@ Tested on **one** unit, on one Mac (Apple M3, macOS 26.2), through a USB dock.
 | 10 minutes at 48 kHz / 128 frames, Safari open | 3 clicks |
 | Round trip at 48 kHz, 64 / 128 / 256 frames | about 13 / 15 / 17 ms |
 | GarageBand with live monitoring, 44.1 kHz | works, short test only |
+| Unplugged for about 20 s while GarageBand was open, one try | input resumed by itself |
 
 **Not tested:** 96 and 192 kHz through macOS (only seconds-long engine tests),
-sleep/wake, unplugging and reconnecting, sessions over 10 minutes, a direct
-connection without a dock, Intel Macs, and other macOS versions.
+sleep/wake, sessions over 10 minutes, a direct connection without a dock, Intel Macs, and other macOS versions.
 
 Known issue: heavy activity on the Mac can delay the USB thread by several
 milliseconds, which may be heard as a click. Closing busy apps helped here.

@@ -40,11 +40,12 @@ $(BUILD)/stream: tools/stream.c $(STREAM_SRC) usb_iokit.h caiaq_protocol.h codec
 	@echo "Built $@ — run ./build/stream <seconds> [--play] with the device plugged in."
 
 # Unit tests — no hardware required.
-test: $(BUILD)/codectest $(BUILD)/formattest $(BUILD)/draintest $(BUILD)/cadencetest $(BUILD)/miditest $(BUILD)/synctest
+test: $(BUILD)/codectest $(BUILD)/formattest $(BUILD)/draintest $(BUILD)/cadencetest $(BUILD)/reconnecttest $(BUILD)/miditest $(BUILD)/synctest
 	./$(BUILD)/codectest
 	./$(BUILD)/formattest
 	./$(BUILD)/draintest
 	./$(BUILD)/cadencetest
+	./$(BUILD)/reconnecttest
 	./$(BUILD)/miditest
 	./$(BUILD)/synctest
 
@@ -71,6 +72,11 @@ $(BUILD)/draintest: tools/draintest.c $(ENGINE_SRC) rk3_engine.h usb_iokit.h \
 $(BUILD)/cadencetest: tools/cadencetest.c $(ENGINE_SRC) rk3_engine.h usb_iokit.h \
 		caiaq_protocol.h codec_mode2.h runloop_sync.h | $(BUILD)
 	$(CC) $(CFLAGS) tools/cadencetest.c $(STREAM_SRC) $(FRAMEWORKS) -o $@
+
+# Unplug during playback; includes the plugin source and fakes the engine.
+$(BUILD)/reconnecttest: tools/reconnecttest.c plugin/rk3_device.c rk3_engine.h | $(BUILD)
+	$(CC) $(CFLAGS) -fsanitize=address,undefined tools/reconnecttest.c $(FRAMEWORKS) \
+		-framework CoreAudio -o $@
 
 $(BUILD)/usbprobe: tools/usbprobe.c | $(BUILD)
 	$(CC) $(CFLAGS) $< $(FRAMEWORKS) -o $@
